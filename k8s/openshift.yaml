@@ -1,0 +1,154 @@
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: process-cpu-usage-demo
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: process-cpu-usage-demo
+  labels:
+    openshift.io/cluster-monitoring: "true"
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: process-cpu-usage-demo
+spec:
+  source:
+    type: Binary
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Dockerfile
+  output:
+    to:
+      kind: ImageStreamTag
+      name: process-cpu-usage-demo:latest
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: process-cpu-usage-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: process-cpu-usage-demo
+  template:
+    metadata:
+      labels:
+        app: process-cpu-usage-demo
+      annotations:
+        prometheus.io/path: /actuator/prometheus
+        prometheus.io/port: "8080"
+        prometheus.io/scrape: "true"
+    spec:
+      containers:
+        - name: app
+          image: image-registry.openshift-image-registry.svc:5000/PLACEHOLDER_NAMESPACE/process-cpu-usage-demo:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+        - name: sidecar-burner
+          image: busybox:1.36
+          command:
+            - /bin/sh
+            - -c
+            - |
+              i=0
+              while [ "$i" -lt "${SIDECAR_THREADS:-2}" ]; do
+                sh -c 'while true; do :; done' &
+                i=$((i + 1))
+              done
+              wait
+          env:
+            - name: SIDECAR_THREADS
+              value: "2"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 32Mi
+            limits:
+              cpu: 500m
+              memory: 64Mi
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: process-cpu-usage-demo
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: process-cpu-usage-demo
+  minReplicas: 1
+  maxReplicas: 3
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: process-cpu-usage-demo
+  labels:
+    app: process-cpu-usage-demo
+spec:
+  selector:
+    app: process-cpu-usage-demo
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: process-cpu-usage-demo
+spec:
+  selector:
+    matchLabels:
+      app: process-cpu-usage-demo
+  namespaceSelector:
+    matchNames:
+      - process-cpu-usage-demo
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: 30s
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: process-cpu-usage-demo
+spec:
+  to:
+    kind: Service
+    name: process-cpu-usage-demo
+  port:
+    targetPort: http
